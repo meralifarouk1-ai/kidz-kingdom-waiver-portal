@@ -2,6 +2,7 @@ import type { Context, Config } from "@netlify/functions";
 import { MT_TZ } from "../lib/waiver.mts";
 import { roleFor } from "../lib/auth.mts";
 import { daySummary, historyBetween, isDate, mtDate } from "../lib/checkin.mts";
+import { BRANCHES, BRANCH_CODES } from "../lib/waiver.mts";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -30,18 +31,22 @@ export default async (req: Request, context: Context) => {
       if (!isDate(from) || !isDate(to) || from > to) return json({ error: "Please pick a valid date range." }, 400);
       const h = await historyBetween(from, to);
       if (q.get("format") === "csv") {
-        const rows = [["Date", "Time (Mountain)", "Parent / Guardian", "Phone", "Email", "Children", "Kids", "New waiver that day"]];
+        const rows = [["Date", "Time (Mountain)", "Branch", "Parent / Guardian", "Phone", "Email", "Children", "Kids", "New waiver that day"]];
         for (const c of h.checkIns) {
           rows.push([
             c.date,
             new Date(c.checkedInAt).toLocaleTimeString("en-US", { timeZone: MT_TZ, hour: "numeric", minute: "2-digit" }),
-            c.parentName, c.phone, c.email, c.children.join("; "), String(c.kids), c.newWaiverToday ? "Yes" : "No",
+            BRANCHES[c.branch as keyof typeof BRANCHES] || "", c.parentName, c.phone, c.email, c.children.join("; "), String(c.kids), c.newWaiverToday ? "Yes" : "No",
           ]);
         }
         rows.push([]);
-        rows.push(["Date", "Returning families", "Returning kids", "New families", "New kids", "Total entries (families)", "Total entries (kids)", "All check-ins (families)", "All check-ins (kids)"]);
+        rows.push(["Date", "Returning families", "Returning kids", "New families", "New kids", "Total entries (families)", "Total entries (kids)", "All check-ins (families)", "All check-ins (kids)",
+          ...BRANCH_CODES.flatMap((b) => [`${b} returning families`, `${b} returning kids`, `${b} new families`, `${b} new kids`, `${b} total families`, `${b} total kids`]),
+          "New waivers, branch not set (families)"]);
         for (const d of h.days) {
-          rows.push([d.date, String(d.returning.families), String(d.returning.kids), String(d.newWaivers.families), String(d.newWaivers.kidsEntered), String(d.totalEntries.families), String(d.totalEntries.kids), String(d.checkedIn.families), String(d.checkedIn.kids)]);
+          rows.push([d.date, String(d.returning.families), String(d.returning.kids), String(d.newWaivers.families), String(d.newWaivers.kidsEntered), String(d.totalEntries.families), String(d.totalEntries.kids), String(d.checkedIn.families), String(d.checkedIn.kids),
+            ...BRANCH_CODES.flatMap((b) => { const x = d.branches[b]; return [x.returning.families, x.returning.kids, x.newWaivers.families, x.newWaivers.kidsEntered, x.totalEntries.families, x.totalEntries.kids].map(String); }),
+            String(d.unassigned.families)]);
         }
         const csv = "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
         return new Response(csv, {

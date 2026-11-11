@@ -546,7 +546,9 @@
       rulesAcknowledged: true,
       printedName: printedName,
       signature: canvas.toDataURL('image/png'),
-      submissionId: submissionId
+      submissionId: submissionId,
+      // A branch's own QR link carries ?branch=SG / LD / SA.
+      branch: (new URLSearchParams(location.search).get('branch') || new URLSearchParams(location.search).get('b') || '').toUpperCase()
     };
 
     submitBtn.disabled = true;

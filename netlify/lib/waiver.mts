@@ -42,6 +42,16 @@ export function birthLabel(c: ChildDetail): string {
   return c.birthDay ? `${m} ${c.birthDay}, ${c.birthYear}` : `${m} ${c.birthYear}`;
 }
 
+// Kidz Kingdom branches. Codes are what staff pick at check-in and what a
+// branch's QR link carries (?branch=SG).
+export const BRANCHES = { SG: "Southgate", LD: "Londonderry", SA: "St. Albert" } as const;
+export type Branch = keyof typeof BRANCHES;
+export const BRANCH_CODES = Object.keys(BRANCHES) as Branch[];
+export function asBranch(v: unknown): Branch | "" {
+  const s = (v ?? "").toString().trim().toUpperCase();
+  return (BRANCH_CODES as string[]).includes(s) ? (s as Branch) : "";
+}
+
 // Index summary written for every submission (used by list / export / birthdays).
 export function buildSummary(record: any) {
   return {
@@ -55,6 +65,7 @@ export function buildSummary(record: any) {
     email: record.email,
     children: record.children || [],
     childDetails: childDetailsOf(record),
+    branch: asBranch(record.branch),
   };
 }
 

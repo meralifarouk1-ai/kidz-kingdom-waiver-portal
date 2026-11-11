@@ -135,6 +135,14 @@
   .ci-stats .stat-card .sub b { color: var(--ink); }
   .ci-stats .stat-card .unit { font-size: 1rem; font-weight: 600; color: var(--muted); }
   .ci-stats .stat-card .kids-line { font-size: 1.15rem; font-weight: 700; margin: 2px 0 6px; }
+  .branch-tabs { display: inline-flex; gap: 8px; flex-wrap: wrap; }
+  .branch-tab { padding: 8px 14px; border-radius: 10px; border: 2px solid var(--border); background: var(--panel); color: var(--ink); font-weight: 800; font-size: 1rem; cursor: pointer; }
+  .branch-tab small { font-weight: 500; color: var(--muted); font-size: 0.75rem; margin-left: 4px; }
+  .branch-tab.active { border-color: var(--green); background: rgba(34,197,94,0.15); }
+  .branch-tab.active small { color: var(--ink); }
+  .branch-pick { color: #fcd34d; font-size: 0.9rem; font-weight: 600; }
+  .tag.br { background: rgba(99,102,241,0.18); color: #a5b4fc; }
+  .ci-showing { color: var(--muted); font-size: 0.85rem; margin: -8px 0 12px; }
   .ci-note { color: var(--muted); font-size: 0.85rem; margin: -6px 0 16px; }
   .ci-search { width: 100%; padding: 16px 18px; font-size: 1.1rem; border-radius: 12px; border: 2px solid var(--border); background: var(--panel); color: var(--ink); }
   .ci-search:focus { outline: none; border-color: var(--accent); }
@@ -285,7 +293,15 @@
 
     <!-- ===== Tab: Check In ===== -->
     <div class="panel active" id="panel-checkin">
-      <div class="ci-head"><h1>Check In</h1><span class="ci-date" id="ciDate"></span></div>
+      <div class="ci-head"><h1>Check In</h1>
+        <div class="branch-tabs" id="branchTabs">
+          <button class="branch-tab" data-branch="SG">SG<small>Southgate</small></button>
+          <button class="branch-tab" data-branch="LD">LD<small>Londonderry</small></button>
+          <button class="branch-tab" data-branch="SA">SA<small>St. Albert</small></button>
+        </div>
+        <span class="branch-pick" id="branchPick"></span>
+        <span class="ci-date" id="ciDate"></span></div>
+      <p class="ci-showing" id="ciShowing"></p>
 
       <div class="ci-stats">
         <div class="stat-card">
@@ -309,13 +325,19 @@
       </div>
       <p class="ci-note" id="ciDeskNote"></p>
 
+      <div class="section-title">Today by branch</div>
+      <table style="margin-bottom:22px">
+        <thead><tr><th>Branch</th><th>Returning</th><th>New</th><th>Total entries</th></tr></thead>
+        <tbody id="ciBranchBody"></tbody>
+      </table>
+
       <input type="text" class="ci-search" id="ciSearch_kk" placeholder="🔍 Search a parent or child name, or phone number, to check them in…" autocomplete="off" readonly onfocus="this.removeAttribute('readonly')">
       <div class="close-note" id="ciCloseNote" style="display:none;margin-top:12px"></div>
       <div class="ci-results" id="ciResults"><div class="ci-hint">Type a name or phone number above. Tap a child's name to leave them out if they aren't coming in.</div></div>
 
       <div class="section-title">Today's entries</div>
       <table>
-        <thead><tr><th>Time</th><th>Family</th><th>Kids</th><th>Phone</th><th>Type</th><th></th></tr></thead>
+        <thead><tr><th>Time</th><th>Branch</th><th>Family</th><th>Kids</th><th>Phone</th><th>Type</th><th></th></tr></thead>
         <tbody id="ciTodayBody"></tbody>
       </table>
       <div class="empty-state" id="ciTodayEmpty" style="display:none;">No entries yet today.</div>
@@ -332,6 +354,9 @@
         <button id="histToday">Today</button>
         <button id="histWeek">Last 7 days</button>
         <button id="histMonth">This month</button>
+        <select id="histBranch" style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--ink)">
+          <option value="">All branches</option><option value="SG">SG · Southgate</option><option value="LD">LD · Londonderry</option><option value="SA">SA · St. Albert</option>
+        </select>
         <button class="primary" id="histExport">⬇ Export (CSV)</button>
       </div>
 
@@ -346,7 +371,7 @@
       </div>
       <div class="date-summary" id="histSummary"></div>
       <table>
-        <thead><tr><th>Date</th><th>Time</th><th>Parent / Guardian</th><th>Children</th><th>Phone</th><th></th></tr></thead>
+        <thead><tr><th>Date</th><th>Time</th><th>Branch</th><th>Parent / Guardian</th><th>Children</th><th>Phone</th><th></th></tr></thead>
         <tbody id="histBody"></tbody>
       </table>
       <div class="empty-state" id="histEmpty" style="display:none;">No check-ins in this period.</div>
@@ -1039,6 +1064,23 @@
 
   // ---- Check In ----
   var ci = { today: null, justChecked: {}, summary: null, loading: false };
+  var BRANCH_NAMES = { SG: 'Southgate', LD: 'Londonderry', SA: 'St. Albert' };
+  // Each device remembers the branch it's at, so staff pick it once.
+  var branch = '';
+  try { branch = localStorage.getItem('kk_branch') || ''; } catch (e) {}
+  if (!BRANCH_NAMES[branch]) branch = '';
+  function brTag(b) { return b ? '<span class="tag br" title="' + BRANCH_NAMES[b] + '">' + b + '</span>' : '<span class="muted">—</span>'; }
+  function renderBranchTabs() {
+    document.querySelectorAll('.branch-tab').forEach(function (t) { t.classList.toggle('active', t.getAttribute('data-branch') === branch); });
+    document.getElementById('branchPick').textContent = branch ? '' : '← Pick your branch';
+  }
+  document.getElementById('branchTabs').addEventListener('click', function (e) {
+    var t = e.target.closest('.branch-tab'); if (!t) return;
+    branch = t.getAttribute('data-branch');
+    try { localStorage.setItem('kk_branch', branch); } catch (err) {}
+    renderBranchTabs(); renderCheckinStats(); applyCheckinSearch(true);
+  });
+  renderBranchTabs();
 
   function timeStr(iso) {
     return new Date(iso).toLocaleTimeString('en-US', { timeZone: MT_TZ, hour: 'numeric', minute: '2-digit' });
@@ -1072,6 +1114,10 @@
   function renderCheckinStats() {
     var d = ci.summary; if (!d) return;
     document.getElementById('ciDate').textContent = mtDateLong(d.date);
+    // The cards show the selected branch (all branches until one is picked).
+    var all = d;
+    if (branch && d.branches) d = d.branches[branch];
+    document.getElementById('ciShowing').textContent = branch ? 'Showing ' + BRANCH_NAMES[branch] + ' (' + branch + ') today. All branches are in the table below.' : 'Showing all branches combined.';
     // Returning + New = Total, for families and for kids.
     document.getElementById('ciRetFamilies').textContent = d.returning.families;
     document.getElementById('ciRetKids').textContent = d.returning.kids;
@@ -1080,18 +1126,34 @@
     document.getElementById('ciTotalFamilies').textContent = d.totalEntries.families;
     document.getElementById('ciTotalKids').textContent = d.totalEntries.kids;
     document.getElementById('ciTotalSum').textContent = d.returning.families + ' returning + ' + d.newWaivers.families + ' new';
+    renderBranchTable(all);
     document.getElementById('ciDeskNote').textContent = d.checkedIn.families
       ? 'Checked in at the desk today: ' + d.checkedIn.families + (d.checkedIn.families === 1 ? ' family' : ' families') + ' (' + d.checkedIn.kids + ' kids), ' +
         d.newWaivers.alsoCheckedIn + ' of them new families.'
       : '';
   }
+  function fkShort(x) { return '<b>' + x.families + '</b> ' + (x.families === 1 ? 'family' : 'families') + ' · <b>' + x.kids + '</b> ' + (x.kids === 1 ? 'kid' : 'kids'); }
+  function renderBranchTable(d) {
+    if (!d.branches) return;
+    var rows = ['SG', 'LD', 'SA'].map(function (b) {
+      var x = d.branches[b];
+      return '<tr' + (b === branch ? ' style="background:rgba(34,197,94,0.07)"' : '') + '><td>' + brTag(b) + ' ' + BRANCH_NAMES[b] + '</td><td>' + fkShort(x.returning) +
+        '</td><td>' + fkShort({ families: x.newWaivers.families, kids: x.newWaivers.kidsEntered }) + '</td><td>' + fkShort(x.totalEntries) + '</td></tr>';
+    });
+    if (d.unassigned && d.unassigned.families) {
+      rows.push('<tr><td class="muted">Branch not set</td><td></td><td>' + fkShort(d.unassigned) + '</td><td class="muted">new waivers not checked in yet</td></tr>');
+    }
+    rows.push('<tr class="totals-row"><td>All branches</td><td>' + fkShort(d.returning) + '</td><td>' +
+      fkShort({ families: d.newWaivers.families, kids: d.newWaivers.kidsEntered }) + '</td><td>' + fkShort(d.totalEntries) + '</td></tr>');
+    document.getElementById('ciBranchBody').innerHTML = rows.join('');
+  }
   function renderToday() {
     var d = ci.summary; if (!d) return;
     var rows = d.checkIns.map(function (c) {
-      return { at: c.checkedInAt, name: c.parentName, kids: c.children, phone: c.phone, type: c.newWaiverToday ? 'in-new' : 'in', id: c.id };
+      return { at: c.checkedInAt, name: c.parentName, kids: c.children, phone: c.phone, type: c.newWaiverToday ? 'in-new' : 'in', id: c.id, branch: c.branch };
     });
     d.newWaiverList.forEach(function (w) {
-      if (!w.checkedIn) rows.push({ at: w.submittedAt, name: w.parentName, kids: w.children, phone: w.phone, type: 'new' });
+      if (!w.checkedIn) rows.push({ at: w.submittedAt, name: w.parentName, kids: w.children, phone: w.phone, type: 'new', branch: w.branch });
     });
     rows.sort(function (a, b) { return a.at < b.at ? 1 : -1; });
     document.getElementById('ciTodayEmpty').style.display = rows.length ? 'none' : 'block';
@@ -1099,7 +1161,7 @@
       var tag = r.type === 'new' ? '<span class="tag new">New waiver</span>'
         : r.type === 'in-new' ? '<span class="tag in">Checked in</span> <span class="tag new">New</span>'
         : '<span class="tag in">Checked in</span>';
-      return '<tr><td>' + timeStr(r.at) + '</td><td>' + escapeHtml(r.name) + '</td><td>' + escapeHtml(r.kids.join(', ')) +
+      return '<tr><td>' + timeStr(r.at) + '</td><td>' + brTag(r.branch) + '</td><td>' + escapeHtml(r.name) + '</td><td>' + escapeHtml(r.kids.join(', ')) +
         ' <span class="muted">(' + r.kids.length + ')</span></td><td>' + escapeHtml(r.phone) + '</td><td>' + tag + '</td><td>' +
         (r.id && canUndo(r.id) ? '<button class="link-btn" data-undo="' + escapeHtml(r.id) + '">Undo</button>' : '') + '</td></tr>';
     }).join('');
@@ -1141,7 +1203,7 @@
       var signedToday = mtDateStr(new Date(s.submittedAt)) === ci.today;
       var ticks = prevTicks[s.id];
       var status = just ? '<div class="ci-status ok">✓ Checked in at ' + timeStr(just.checkedInAt) + ' (' + just.kids + ' kid' + (just.kids === 1 ? '' : 's') + ')' + (canUndo(just.id) ? ' · <button class="link-btn" data-undo="' + escapeHtml(just.id) + '">Undo</button>' : '') + '</div>'
-        : last ? '<div class="ci-status warn">Already checked in today at ' + timeStr(last.checkedInAt) + '</div>'
+        : last ? '<div class="ci-status warn">Already checked in today at ' + timeStr(last.checkedInAt) + (last.branch ? ' (' + BRANCH_NAMES[last.branch] + ')' : '') + '</div>'
         : signedToday ? '<div class="ci-status warn">Signed their waiver today, so they already count as an entry. Checking in is optional.</div>' : '';
       return '<div class="ci-card' + (just ? ' done' : '') + '" data-id="' + s.id + '">' +
         '<div class="ci-main"><div class="ci-name">' + escapeHtml(s.parentName) + '</div>' +
@@ -1171,8 +1233,9 @@
     var chosen = [];
     card.querySelectorAll('.ci-kid input').forEach(function (inp, i) { if (inp.checked) chosen.push(kids[i]); });
     if (kids.length && !chosen.length) { alert('Tick at least one child who is coming in.'); return; }
+    if (!branch) { alert('Pick your branch first: tap SG, LD or SA at the top of the Check In screen.'); return; }
     e.target.disabled = true; e.target.textContent = 'Checking in…';
-    checkinApi('/api/admin/checkin', { method: 'POST', body: JSON.stringify({ waiverId: id, children: kids.length ? chosen : null }) })
+    checkinApi('/api/admin/checkin', { method: 'POST', body: JSON.stringify({ waiverId: id, children: kids.length ? chosen : null, branch: branch }) })
       .then(function (d) {
         ci.justChecked[id] = d.checkIn;
         loadCheckins();
@@ -1247,6 +1310,7 @@
   document.getElementById('histFrom').addEventListener('change', loadHistory);
   document.getElementById('histTo').addEventListener('change', loadHistory);
   document.getElementById('histSearch_kk').addEventListener('input', renderHistory);
+  document.getElementById('histBranch').addEventListener('change', renderHistory);
   document.getElementById('histExport').addEventListener('click', function () {
     var f = document.getElementById('histFrom').value, t = document.getElementById('histTo').value;
     downloadCsv('/api/admin/checkins?from=' + f + '&to=' + t + '&format=csv', 'kidz-kingdom-checkins-' + f + '-to-' + t + '.csv');
@@ -1263,8 +1327,10 @@
   function fk(f, k) { return f + (f === 1 ? ' family' : ' families') + ' · ' + k + (k === 1 ? ' kid' : ' kids'); }
   function renderHistory() {
     var d = hist.data; if (!d) return;
+    var hb = document.getElementById('histBranch').value;
     var tot = { cf: 0, ck: 0, nf: 0, nk: 0, tf: 0, tk: 0 };
     document.getElementById('histDays').innerHTML = d.days.map(function (x) {
+      if (hb && x.branches) x = x.branches[hb];
       tot.cf += x.returning.families; tot.ck += x.returning.kids; tot.nf += x.newWaivers.families; tot.nk += x.newWaivers.kidsEntered;
       tot.tf += x.totalEntries.families; tot.tk += x.totalEntries.kids;
       return '<tr><td>' + mtDateLong(x.date) + '</td><td>' + fk(x.returning.families, x.returning.kids) + '</td><td>' +
@@ -1274,14 +1340,15 @@
 
     var q = document.getElementById('histSearch_kk').value.trim();
     var list = d.checkIns.filter(function (c) {
+      if (hb && c.branch !== hb) return false;
       if (!q) return true;
       var probe = { parentName: c.parentName, children: c.children, email: c.email, phone: c.phone };
       return matches(probe, q) || phoneQueryMatches(probe, q);
     });
-    document.getElementById('histSummary').textContent = list.length + ' check-in' + (list.length === 1 ? '' : 's') + (q ? ' matching "' + q + '"' : '') + ' in this period';
+    document.getElementById('histSummary').textContent = list.length + ' check-in' + (list.length === 1 ? '' : 's') + (q ? ' matching "' + q + '"' : '') + (hb ? ' at ' + BRANCH_NAMES[hb] : '') + ' in this period';
     document.getElementById('histEmpty').style.display = list.length ? 'none' : 'block';
     document.getElementById('histBody').innerHTML = list.map(function (c) {
-      return '<tr><td>' + mtDate(new Date(c.checkedInAt)) + '</td><td>' + timeStr(c.checkedInAt) + '</td><td>' + escapeHtml(c.parentName) +
+      return '<tr><td>' + mtDate(new Date(c.checkedInAt)) + '</td><td>' + timeStr(c.checkedInAt) + '</td><td>' + brTag(c.branch) + '</td><td>' + escapeHtml(c.parentName) +
         '</td><td>' + escapeHtml(c.children.join(', ')) + ' <span class="muted">(' + c.kids + ')</span></td><td>' + escapeHtml(c.phone) + '</td><td>' +
         (c.newWaiverToday ? '<span class="tag new">New waiver</span>' : '') + '</td></tr>';
     }).join('');

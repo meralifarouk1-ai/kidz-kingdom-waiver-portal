@@ -5,7 +5,7 @@ import { createCheckIn, deleteCheckIn } from "../lib/checkin.mts";
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
-// POST   /api/admin/checkin  {waiverId, children?: string[]}  -> check a family in now
+// POST   /api/admin/checkin  {waiverId, branch: "SG"|"LD"|"SA", children?: string[]}  -> check a family in now
 // DELETE /api/admin/checkin?id=<check-in id>                -> undo a check-in
 const UNDO_WINDOW_MS = 10 * 60 * 1000;
 
@@ -19,7 +19,7 @@ export default async (req: Request, context: Context) => {
       const waiverId = (b.waiverId || "").toString();
       if (!waiverId) return json({ error: "Missing waiver" }, 400);
       const children = Array.isArray(b.children) ? b.children.map(String) : null;
-      return json(await createCheckIn(waiverId, children));
+      return json(await createCheckIn(waiverId, children, b.branch));
     }
     if (req.method === "DELETE") {
       const id = new URL(req.url).searchParams.get("id") || "";

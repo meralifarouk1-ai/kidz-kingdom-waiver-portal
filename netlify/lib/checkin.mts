@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { getStore } from "@netlify/blobs";
-import { MT_TZ, loadIndex, getJSONWithRetry } from "./waiver.mts";
+import { MT_TZ, loadIndex, getJSONWithRetry, asBranch, BRANCH_CODES, type Branch } from "./waiver.mts";
 
 // One blob per check-in, keyed "<YYYY-MM-DD>/<time>-<random>" in Mountain
 // Time, so a day's check-ins are listed by prefix and devices checking people
@@ -17,7 +17,16 @@ export type CheckIn = {
   children: string[]; // children who came in
   kids: number;
   newWaiverToday: boolean; // the family signed their waiver the same day
+  branch?: Branch; // SG / LD / SA; check-ins from before branches were added were all Southgate
 };
+
+// Everything before branches were added happened at Southgate.
+export const BRANCHES_START = "2026-11-12";
+export const checkInBranch = (c: CheckIn): Branch | "" => asBranch(c.branch) || "SG";
+// Branch for a waiver that hasn't been checked in: its QR link's branch, or
+// Southgate for waivers signed before branches were added.
+const waiverBranch = (w: any): Branch | "" =>
+  asBranch(w.branch) || (waiverDate(w) < BRANCHES_START ? "SG" : "");
 
 const store = () => getStore({ name: "checkins", consistency: "strong" });
 
@@ -57,7 +66,9 @@ function childNames(w: any): string[] {
   return Array.isArray(w.children) ? w.children : [];
 }
 
-export async function createCheckIn(waiverId: string, children: string[] | null) {
+export async function createCheckIn(waiverId: string, children: string[] | null, branchIn: unknown) {
+  const branch = asBranch(branchIn);
+  if (!branch) throw new Error("Pick the branch (SG, LD or SA) before checking in.");
   const { entries } = await loadIndex();
   const w = entries.find((e: any) => e.id === waiverId);
   if (!w) throw new Error("That waiver wasn't found. Refresh and try again.");
@@ -71,7 +82,7 @@ export async function createCheckIn(waiverId: string, children: string[] | null)
 
   // A double tap (or two devices at once) within 2 minutes returns the existing check-in.
   const today = await checkInsForDate(date);
-  const recent = today.find((c) => c.waiverId === waiverId && now.getTime() - Date.parse(c.checkedInAt) < 120000);
+  const recent = today.find((c) => c.waiverId === waiverId && checkInBranch(c) === branch && now.getTime() - Date.parse(c.checkedInAt) < 120000);
   if (recent) return { checkIn: recent, duplicate: true };
 
   const id = `${date}/${now.getTime()}-${randomBytes(4).toString("hex")}`;
@@ -86,6 +97,7 @@ export async function createCheckIn(waiverId: string, children: string[] | null)
     children: chosen,
     kids: chosen.length,
     newWaiverToday: waiverDate(w) === date,
+    branch,
   };
   await store().setJSON(id, c);
   return { checkIn: c, duplicate: false };
@@ -105,10 +117,9 @@ export async function daySummary(date: string) {
   return { ...summarize(date, checkIns, entries), failedReads: failed };
 }
 
-export function summarize(date: string, checkIns: CheckIn[], entries: any[]) {
-  const newWaivers = entries.filter((w: any) => waiverDate(w) === date);
-
-  // Latest check-in per family for the day (a family checked in twice is one entry).
+// Returning / new / total for one set of check-ins and new waivers.
+function counts(checkIns: CheckIn[], newWaivers: any[]) {
+  // Latest check-in per family (a family checked in twice is one entry).
   const byWaiver = new Map<string, CheckIn>();
   for (const c of checkIns) if (!byWaiver.has(c.waiverId)) byWaiver.set(c.waiverId, c);
   const newIds = new Set(newWaivers.map((w: any) => w.id));
@@ -123,10 +134,9 @@ export function summarize(date: string, checkIns: CheckIn[], entries: any[]) {
     if (c) newAlsoCheckedIn++;
     newKids += c ? c.kids : childNames(w).length;
   }
-
   const checkedInKids = [...byWaiver.values()].reduce((s, c) => s + c.kids, 0);
   return {
-    date,
+    byWaiver,
     checkedIn: { families: byWaiver.size, kids: checkedInKids, scans: checkIns.length },
     newWaivers: {
       families: newWaivers.length,
@@ -137,7 +147,37 @@ export function summarize(date: string, checkIns: CheckIn[], entries: any[]) {
     // Families who checked in on an older waiver. Returning + new = total entries.
     returning: { families: returningFamilies, kids: returningKids },
     totalEntries: { families: newWaivers.length + returningFamilies, kids: newKids + returningKids },
-    checkIns,
+  };
+}
+
+export function summarize(date: string, checkIns: CheckIn[], entries: any[]) {
+  const newWaivers = entries.filter((w: any) => waiverDate(w) === date);
+  const all = counts(checkIns, newWaivers);
+
+  // Per branch. A new family counts at the branch where they were checked in
+  // today; if they weren't checked in, at their QR link's branch. New waivers
+  // with neither are shown as "branch not set".
+  const branchOfNew = (w: any): Branch | "" => {
+    const c = all.byWaiver.get(w.id);
+    return c ? checkInBranch(c) : waiverBranch(w);
+  };
+  const branches: Record<string, ReturnType<typeof counts>> = {};
+  for (const b of BRANCH_CODES) {
+    const { byWaiver, ...rest } = counts(
+      checkIns.filter((c) => checkInBranch(c) === b),
+      newWaivers.filter((w: any) => branchOfNew(w) === b),
+    );
+    branches[b] = rest as any;
+  }
+  const unassigned = newWaivers.filter((w: any) => !branchOfNew(w));
+  const { byWaiver, ...overall } = all;
+
+  return {
+    date,
+    ...overall,
+    branches,
+    unassigned: { families: unassigned.length, kids: unassigned.reduce((s: number, w: any) => s + childNames(w).length, 0) },
+    checkIns: checkIns.map((c) => ({ ...c, branch: checkInBranch(c) })),
     newWaiverList: newWaivers.map((w: any) => ({
       waiverId: w.id,
       submittedAt: w.submittedAt,
@@ -145,6 +185,7 @@ export function summarize(date: string, checkIns: CheckIn[], entries: any[]) {
       phone: w.phone,
       children: childNames(w),
       checkedIn: byWaiver.has(w.id),
+      branch: branchOfNew(w),
     })),
   };
 }
@@ -159,9 +200,9 @@ export async function historyBetween(from: string, to: string) {
   }
   const days = datesBetween(from, to).reverse().map((d) => {
     const s = summarize(d, byDay.get(d) || [], entries);
-    return { date: d, checkedIn: s.checkedIn, newWaivers: s.newWaivers, returning: s.returning, totalEntries: s.totalEntries };
+    return { date: d, checkedIn: s.checkedIn, newWaivers: s.newWaivers, returning: s.returning, totalEntries: s.totalEntries, branches: s.branches, unassigned: s.unassigned };
   });
-  return { from, to, checkIns, days, failedReads: failed };
+  return { from, to, checkIns: checkIns.map((c) => ({ ...c, branch: checkInBranch(c) })), days, failedReads: failed };
 }
 
 export function datesBetween(from: string, to: string): string[] {

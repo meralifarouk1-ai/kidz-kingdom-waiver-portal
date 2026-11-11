@@ -1,6 +1,6 @@
 import type { Context, Config } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
-import { buildSummary, CURRENT_WAIVER_VERSION, type ChildDetail } from "../lib/waiver.mts";
+import { buildSummary, asBranch, CURRENT_WAIVER_VERSION, type ChildDetail } from "../lib/waiver.mts";
 
 const REQUIRED_INITIALS = [
   "assumptionOfRisk",
@@ -122,6 +122,8 @@ export default async (req: Request, context: Context) => {
     rulesAcknowledged,
     printedName,
     signature,
+    // Branch the parent's QR link was for (blank on the general QR code).
+    branch: asBranch(body.branch),
   };
 
   // The full record is what matters: if this fails the parent sees an error
