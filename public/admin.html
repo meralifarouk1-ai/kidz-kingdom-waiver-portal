@@ -1294,7 +1294,7 @@
   });
 
   // ---- History ----
-  var hist = { data: null };
+  var hist = { data: null, load: 0 };
   function addDays(dateStr, n) {
     var d = new Date(dateStr + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10);
   }
@@ -1321,8 +1321,21 @@
     if (!f || !t) return;
     if (f > t) { document.getElementById('histSummary').textContent = 'The From date must be before the To date.'; return; }
     document.getElementById('histSummary').textContent = 'Loading…';
-    checkinApi('/api/admin/checkins?from=' + f + '&to=' + t).then(function (d) { hist.data = d; renderHistory(); })
-      .catch(function (err) { document.getElementById('histSummary').textContent = err.message; });
+    var load = ++hist.load; // only the latest date range picked may update the screen
+    // The first look at older dates can take a few rounds; each one carries on from the last.
+    (function next(round) {
+      checkinApi('/api/admin/checkins?from=' + f + '&to=' + t).then(function (d) {
+        if (load !== hist.load) return;
+        if (d.pending && round < 12) {
+          document.getElementById('histSummary').textContent = 'Loading older check-ins… ' + d.pending + ' to go';
+          setTimeout(function () { if (load === hist.load) next(round + 1); }, 1000);
+          return;
+        }
+        hist.data = d; renderHistory();
+        var missed = (d.pending || 0) + (d.failedReads || 0);
+        if (missed) document.getElementById('histSummary').textContent += '. ' + missed + ' record' + (missed === 1 ? '' : 's') + ' could not be read, so these totals may be low. Please try again in a minute.';
+      }).catch(function (err) { if (load === hist.load) document.getElementById('histSummary').textContent = err.message; });
+    })(1);
   }
   function fk(f, k) { return f + (f === 1 ? ' family' : ' families') + ' · ' + k + (k === 1 ? ' kid' : ' kids'); }
   function renderHistory() {

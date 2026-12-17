@@ -31,6 +31,8 @@ export default async (req: Request, context: Context) => {
       if (!isDate(from) || !isDate(to) || from > to) return json({ error: "Please pick a valid date range." }, 400);
       const h = await historyBetween(from, to);
       if (q.get("format") === "csv") {
+        // Never hand out a spreadsheet with check-ins missing.
+        if (h.pending || h.failedReads) return json({ error: "Still gathering these dates. Please try the export again in a moment." }, 503);
         const rows = [["Date", "Time (Mountain)", "Branch", "Parent / Guardian", "Phone", "Email", "Children", "Kids", "New waiver that day"]];
         for (const c of h.checkIns) {
           rows.push([

@@ -29,9 +29,15 @@ const waiverBranch = (w: any): Branch | "" =>
   asBranch(w.branch) || (waiverDate(w) < BRANCHES_START ? "SG" : "");
 
 const store = () => getStore({ name: "checkins", consistency: "strong" });
+// One combined blob per day, so a day's check-ins are one read instead of one
+// read each. Only a cache: "checkins" stays the source of truth and is listed
+// on every load, so new and undone check-ins always show correctly.
+const cacheStore = () => getStore({ name: "checkins-cache", consistency: "strong" });
 
+// Built once: creating a date formatter for every waiver is very slow.
+const MT_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: MT_TZ, year: "numeric", month: "2-digit", day: "2-digit" });
 export function mtDate(d: Date = new Date()): string {
-  return d.toLocaleDateString("en-CA", { timeZone: MT_TZ });
+  return Number.isNaN(d.getTime()) ? "Invalid Date" : MT_DATE.format(d);
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -45,15 +51,79 @@ async function mapLimit<T>(items: T[], limit: number, fn: (x: T) => Promise<void
   }));
 }
 
-export async function checkInsForDate(date: string): Promise<CheckIn[]> {
-  const s = store();
-  const { blobs } = await s.list({ prefix: `${date}/` });
-  const out: CheckIn[] = [];
-  await mapLimit(blobs, 20, async (b: any) => {
-    const v = await getJSONWithRetry(s, b.key, 4).catch(() => null);
-    if (v) out.push(v);
+const newestFirst = (a: CheckIn, b: CheckIn) => (a.checkedInAt < b.checkedInAt ? 1 : -1);
+
+// Stops waiting at `deadline`. The storage library pauses for seconds at a
+// time when it is throttled, which would otherwise run past Netlify's limit.
+function before<T>(p: Promise<T>, deadline: number): Promise<T> {
+  let t: any;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => { t = setTimeout(() => reject(new Error("out of time")), Math.max(0, deadline - Date.now())); }),
+  ]).finally(() => clearTimeout(t));
+}
+
+export type CheckInLoad = { checkIns: CheckIn[]; pending: number };
+
+// Check-ins for a set of days, newest first. `pending` counts check-ins that
+// exist but couldn't be read in time; what was read is kept, so asking again
+// carries on from there.
+export async function loadCheckIns(dates: string[], budgetMs = 12000): Promise<CheckInLoad> {
+  const deadline = Date.now() + budgetMs;
+  const s = store(), cache = cacheStore();
+
+  // 1. Which check-ins exist (a whole month at a time for longer ranges).
+  const prefixes = dates.length === 1 ? [`${dates[0]}/`] : [...new Set(dates.map((d) => d.slice(0, 8)))];
+  const keysByDay = new Map<string, string[]>(dates.map((d) => [d, []]));
+  await mapLimit(prefixes, 4, async (prefix) => {
+    const { blobs } = await s.list({ prefix });
+    for (const b of blobs) keysByDay.get(b.key.slice(0, 10))?.push(b.key);
   });
-  return out.sort((a, b) => (a.checkedInAt < b.checkedInAt ? 1 : -1));
+
+  // 2. The combined copy of each day that has any.
+  const found = new Map<string, CheckIn>();
+  const changed = new Set<string>();
+  await mapLimit([...keysByDay.keys()].filter((d) => keysByDay.get(d)!.length), 10, async (d) => {
+    const saved: any = await before(cache.get(d, { type: "json" }), deadline).catch(() => null);
+    const keys = new Set(keysByDay.get(d));
+    for (const c of Array.isArray(saved) ? saved : []) {
+      if (c && keys.has(c.id)) found.set(c.id, c);
+      else changed.add(d); // undone since the copy was saved
+    }
+  });
+
+  // 3. Only the check-ins missing from those copies, most recent day first.
+  const missing = [...keysByDay.values()].flat().filter((k) => !found.has(k)).sort().reverse();
+  let pending = 0;
+  await mapLimit(missing, 15, async (key) => {
+    if (Date.now() >= deadline) return void pending++;
+    try {
+      const c = (await before(getJSONWithRetry(s, key, 3, deadline), deadline)) as CheckIn | null;
+      if (!c) return; // undone a moment ago
+      found.set(key, { ...c, id: key });
+      changed.add(key.slice(0, 10));
+    } catch {
+      pending++;
+    }
+  });
+
+  // 4. Save the updated copies. Skipping one only means re-reading it later.
+  const byDay = new Map<string, CheckIn[]>();
+  for (const [key, c] of found) {
+    const d = key.slice(0, 10);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d)!.push(c);
+  }
+  const saveBy = Date.now() + 4000;
+  await mapLimit([...changed], 10, async (d) => {
+    await before(cache.setJSON(d, byDay.get(d) || []), saveBy).catch(() => {});
+  });
+
+  return { checkIns: [...found.values()].sort(newestFirst), pending };
+}
+
+export async function checkInsForDate(date: string): Promise<CheckIn[]> {
+  return (await loadCheckIns([date])).checkIns;
 }
 
 function waiverDate(w: any) {
@@ -113,8 +183,8 @@ export async function deleteCheckIn(id: string) {
 // signed on an earlier day. A family that signs a new waiver and is also
 // checked in on the same day counts once (using the children checked in).
 export async function daySummary(date: string) {
-  const [checkIns, { entries, failed }] = await Promise.all([checkInsForDate(date), loadIndex()]);
-  return { ...summarize(date, checkIns, entries), failedReads: failed };
+  const [{ checkIns, pending }, { entries, failed }] = await Promise.all([loadCheckIns([date]), loadIndex()]);
+  return { ...summarize(date, checkIns, entries), failedReads: failed + pending };
 }
 
 // Returning / new / total for one set of check-ins and new waivers.
@@ -192,17 +262,21 @@ export function summarize(date: string, checkIns: CheckIn[], entries: any[]) {
 
 // History for a date range: every check-in plus each day's totals.
 export async function historyBetween(from: string, to: string) {
-  const [checkIns, { entries, failed }] = await Promise.all([checkInsBetween(from, to), loadIndex()]);
+  const dates = datesBetween(from, to);
+  const [{ checkIns, pending }, { entries, failed }] = await Promise.all([loadCheckIns(dates), loadIndex()]);
+  // Sort the waivers into days once, rather than going through all of them per day.
+  const waiversByDay = new Map<string, any[]>(dates.map((d) => [d, []]));
+  for (const w of entries) waiversByDay.get(waiverDate(w))?.push(w);
   const byDay = new Map<string, CheckIn[]>();
   for (const c of checkIns) {
     if (!byDay.has(c.date)) byDay.set(c.date, []);
     byDay.get(c.date)!.push(c);
   }
-  const days = datesBetween(from, to).reverse().map((d) => {
-    const s = summarize(d, byDay.get(d) || [], entries);
+  const days = [...dates].reverse().map((d) => {
+    const s = summarize(d, byDay.get(d) || [], waiversByDay.get(d) || []);
     return { date: d, checkedIn: s.checkedIn, newWaivers: s.newWaivers, returning: s.returning, totalEntries: s.totalEntries, branches: s.branches, unassigned: s.unassigned };
   });
-  return { from, to, checkIns: checkIns.map((c) => ({ ...c, branch: checkInBranch(c) })), days, failedReads: failed };
+  return { from, to, checkIns: checkIns.map((c) => ({ ...c, branch: checkInBranch(c) })), days, failedReads: failed, pending };
 }
 
 export function datesBetween(from: string, to: string): string[] {
@@ -214,13 +288,4 @@ export function datesBetween(from: string, to: string): string[] {
     d = new Date(d.getTime() + 86400000);
   }
   return out;
-}
-
-export async function checkInsBetween(from: string, to: string) {
-  const days = datesBetween(from, to);
-  const perDay: CheckIn[][] = [];
-  await mapLimit(days.map((d, i) => [d, i] as const), 6, async ([d, i]) => {
-    perDay[i] = await checkInsForDate(d);
-  });
-  return perDay.flat().sort((a, b) => (a.checkedInAt < b.checkedInAt ? 1 : -1));
 }
