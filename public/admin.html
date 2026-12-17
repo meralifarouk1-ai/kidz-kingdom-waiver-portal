@@ -1330,10 +1330,11 @@
     var hb = document.getElementById('histBranch').value;
     var tot = { cf: 0, ck: 0, nf: 0, nk: 0, tf: 0, tk: 0 };
     document.getElementById('histDays').innerHTML = d.days.map(function (x) {
+      var day = x.date; // the per-branch numbers don't carry the date
       if (hb && x.branches) x = x.branches[hb];
       tot.cf += x.returning.families; tot.ck += x.returning.kids; tot.nf += x.newWaivers.families; tot.nk += x.newWaivers.kidsEntered;
       tot.tf += x.totalEntries.families; tot.tk += x.totalEntries.kids;
-      return '<tr><td>' + mtDateLong(x.date) + '</td><td>' + fk(x.returning.families, x.returning.kids) + '</td><td>' +
+      return '<tr><td>' + mtDateLong(day) + '</td><td>' + fk(x.returning.families, x.returning.kids) + '</td><td>' +
         fk(x.newWaivers.families, x.newWaivers.kidsEntered) + '</td><td><b>' + fk(x.totalEntries.families, x.totalEntries.kids) + '</b></td></tr>';
     }).join('') + (d.days.length > 1 ? '<tr class="totals-row"><td>Total</td><td>' + fk(tot.cf, tot.ck) + '</td><td>' +
       fk(tot.nf, tot.nk) + '</td><td>' + fk(tot.tf, tot.tk) + '</td></tr>' : '');
