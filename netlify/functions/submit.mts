@@ -1,6 +1,5 @@
 import type { Context, Config } from "@netlify/functions";
-import { getStore } from "@netlify/blobs";
-import { buildSummary, asBranch, CURRENT_WAIVER_VERSION, type ChildDetail } from "../lib/waiver.mts";
+import { buildSummary, asBranch, stores, CURRENT_WAIVER_VERSION, type ChildDetail } from "../lib/waiver.mts";
 
 const REQUIRED_INITIALS = [
   "assumptionOfRisk",
@@ -97,7 +96,9 @@ export default async (req: Request, context: Context) => {
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const clientId = (body.submissionId || "").toString().toLowerCase();
   const id = UUID_RE.test(clientId) ? clientId : crypto.randomUUID();
-  const submissionsStore = getStore("waiver-submissions");
+  // Strong reads: a cached "not found" from the check below must never make a
+  // waiver that was just saved look lost.
+  const { submissions: submissionsStore, index: indexStore } = stores();
   const existing: any = await submissionsStore.get(id, { type: "json" }).catch(() => null);
   if (existing && existing.id === id) {
     return new Response(JSON.stringify({ success: true, id, submittedAt: existing.submittedAt, repeat: true }), {
@@ -146,7 +147,6 @@ export default async (req: Request, context: Context) => {
   // Each submission's index entry is its own blob, keyed by id - no shared
   // mutable state to read-modify-write, so concurrent submissions never
   // contend with each other and this write is always O(1).
-  const indexStore = getStore("waiver-index");
   try {
     await indexStore.setJSON(id, summary);
   } catch (err) {
